@@ -1,0 +1,12 @@
+# Grant Run commands and Make web requests, then ModeUpdate for the session theme.
+# Without the grant, the first row is the permission notice.
+name: screenshot
+plugin: ../target/wasm32-wasip1/release/plugin.wasm
+geometry:
+  rows: 18
+  cols: 72
+steps:
+  - action: grant_permissions
+  - action: mode_update
+    mode: normal
+    session: demo
