@@ -12,7 +12,7 @@ use plugin::catalog::{
     display_name, install_request, latest_feed, parse_listing, Catalog, InstallRequest, Listed,
     INSTALL_PLUGIN, LIST_PLUGINS,
 };
-use plugin::paint::{paint, Ink, PaintRow, Painted, Scene, Theme};
+use plugin::paint::{paint, Click, Hit, Ink, PaintRow, Painted, Scene, Theme};
 
 struct Row {
     file_name: String,
@@ -45,6 +45,9 @@ struct State {
     plugin_id: Option<u32>,
     titled: bool,
     theme: Theme,
+    pointer: Option<(usize, usize)>,
+    hits: Vec<Hit>,
+    rendered_rows: usize,
 }
 
 impl Default for State {
@@ -65,6 +68,9 @@ impl Default for State {
             plugin_id: None,
             titled: false,
             theme: theme_from(&Styling::default()),
+            pointer: None,
+            hits: Vec::new(),
+            rendered_rows: 0,
         }
     }
 }
@@ -102,15 +108,7 @@ impl ZellijPlugin for State {
                 self.on_latest(status, &body, &context)
             }
             Event::Key(key) => self.on_key(&key),
-            Event::Mouse(Mouse::ScrollUp(lines)) => {
-                self.scroll = self.scroll.saturating_sub(lines);
-                true
-            }
-            Event::Mouse(Mouse::ScrollDown(lines)) => {
-                let max = self.rows.len().saturating_sub(self.body_rows);
-                self.scroll = self.scroll.saturating_add(lines).min(max);
-                true
-            }
+            Event::Mouse(mouse) => self.on_mouse(mouse),
             _ => false,
         }
     }
@@ -123,6 +121,8 @@ impl ZellijPlugin for State {
         let painted = self.painted(rows, cols);
         self.scroll = painted.scroll;
         self.body_rows = painted.body_rows;
+        self.hits = painted.hits;
+        self.rendered_rows = rows;
         // A full-width line wraps onto the next row unless autowrap is off.
         print!("\u{1b}[?7l");
         for (index, line) in painted.lines.iter().enumerate() {
@@ -176,6 +176,77 @@ impl State {
             _ => return false,
         }
         true
+    }
+
+    fn on_mouse(&mut self, mouse: Mouse) -> bool {
+        match mouse {
+            Mouse::ScrollUp(lines) => {
+                self.scroll = self.scroll.saturating_sub(lines);
+                true
+            }
+            Mouse::ScrollDown(lines) => {
+                let max = self.rows.len().saturating_sub(self.body_rows);
+                self.scroll = self.scroll.saturating_add(lines).min(max);
+                true
+            }
+            Mouse::Hover(line, column) => {
+                let next = if line < 0 {
+                    None
+                } else {
+                    Some((line as usize, column))
+                };
+                let changed = self.pointer != next;
+                self.pointer = next;
+                changed
+            }
+            Mouse::LeftClick(line, column) if line >= 0 => {
+                let line = line as usize;
+                self.pointer = Some((line, column));
+                if let Some(click) = self.hit_at(line, column) {
+                    return self.on_click(click);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn hit_at(&self, line: usize, column: usize) -> Option<Click> {
+        if self.rendered_rows == 0 || line + 1 != self.rendered_rows {
+            return None;
+        }
+        self.hits.iter().find_map(|hit| {
+            if column >= hit.x0 && column < hit.x1 {
+                Some(hit.click)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn on_click(&mut self, click: Click) -> bool {
+        match click {
+            Click::Select => {
+                self.toggle_mark();
+                true
+            }
+            Click::All => {
+                self.select_all();
+                true
+            }
+            Click::Update => {
+                self.start_update();
+                true
+            }
+            Click::Refresh => {
+                self.refresh();
+                true
+            }
+            Click::Close => {
+                close_self();
+                true
+            }
+        }
     }
 
     fn toggle_mark(&mut self) {
@@ -586,6 +657,7 @@ impl State {
                 notice: self.notice.as_deref(),
                 message: self.message(),
                 theme: &self.theme,
+                hover: self.hover_column(rows),
             },
             rows,
             cols,
@@ -604,6 +676,15 @@ impl State {
             return Some("Reading the plugins folder.");
         }
         None
+    }
+
+    fn hover_column(&self, rows: usize) -> Option<usize> {
+        let (line, column) = self.pointer?;
+        if rows > 0 && line + 1 == rows {
+            Some(column)
+        } else {
+            None
+        }
     }
 
     fn retitle(&mut self) {
@@ -711,7 +792,10 @@ fn theme_from(styling: &Styling) -> Theme {
         good: sgr(styling.exit_code_success.base, true),
         ready: sgr(styling.text_unselected.emphasis_0, true),
         bad: sgr(styling.exit_code_error.base, true),
-        bar: ink(&styling.ribbon_unselected),
+        bar: Ink {
+            fg: sgr(styling.ribbon_unselected.background, true),
+            bg: sgr(styling.text_unselected.background, false),
+        },
         key: Ink {
             fg: sgr(styling.ribbon_unselected.base, true),
             bg: sgr(styling.ribbon_unselected.background, false),
