@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/fulldecent/zellij-update-check-ng/compare/v1.0.0...v1.0.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* reverse labeled keys and show an updatable plugin ([1775ce3](https://github.com/fulldecent/zellij-update-check-ng/commit/1775ce3c8c51491809f653c689189dd71bea2e99))
+
 ## [1.0.0](https://github.com/fulldecent/zellij-update-check-ng/compare/v0.0.0...v1.0.0) (2026-12-22)
 
 
