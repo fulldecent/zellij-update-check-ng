@@ -30,6 +30,22 @@ pub struct PaintRow {
     pub marked: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    Select,
+    All,
+    Update,
+    Refresh,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub x0: usize,
+    pub x1: usize,
+    pub click: Click,
+}
+
 pub struct Scene<'a> {
     pub rows: &'a [PaintRow],
     pub scroll: usize,
@@ -37,12 +53,14 @@ pub struct Scene<'a> {
     pub notice: Option<&'a str>,
     pub message: Option<&'a str>,
     pub theme: &'a Theme,
+    pub hover: Option<usize>,
 }
 
 pub struct Painted {
     pub lines: Vec<String>,
     pub scroll: usize,
     pub body_rows: usize,
+    pub hits: Vec<Hit>,
 }
 
 pub fn paint(scene: &Scene<'_>, rows: usize, cols: usize) -> Painted {
@@ -51,6 +69,7 @@ pub fn paint(scene: &Scene<'_>, rows: usize, cols: usize) -> Painted {
             lines: Vec::new(),
             scroll: 0,
             body_rows: 0,
+            hits: Vec::new(),
         };
     }
     let mut lines = Vec::with_capacity(rows);
@@ -96,11 +115,13 @@ pub fn paint(scene: &Scene<'_>, rows: usize, cols: usize) -> Painted {
         lines.push(paint_text(&" ".repeat(cols), &scene.theme.cell));
         used += 1;
     }
-    lines.push(paint_keys(cols, scene.theme));
+    let (footer, hits) = paint_keys(cols, scene.theme, scene.hover);
+    lines.push(footer);
     Painted {
         lines,
         scroll,
         body_rows,
+        hits,
     }
 }
 
@@ -203,25 +224,25 @@ fn paint_text(text: &str, ink: &Ink) -> String {
     format!("\u{1b}[{};{}m{text}\u{1b}[0m", ink.fg, ink.bg)
 }
 
-fn paint_keys(cols: usize, theme: &Theme) -> String {
+fn paint_keys(cols: usize, theme: &Theme, hover: Option<usize>) -> (String, Vec<Hit>) {
     let buttons = [
-        ("SPACE", "Select"),
-        ("A", "All"),
-        ("U", "Update"),
-        ("R", "Refresh"),
-        ("ESC", "Close"),
+        ("SPACE", "Select", Click::Select),
+        ("A", "All", Click::All),
+        ("U", "Update", Click::Update),
+        ("R", "Refresh", Click::Refresh),
+        ("ESC", "Close", Click::Close),
     ];
     let mut full = Vec::new();
     let mut short = Vec::new();
     let mut keys = Vec::new();
-    for (key, label) in buttons {
-        full.push(labeled(key, label));
+    for (key, label, click) in buttons {
+        full.push((labeled(key, label), click, !label.is_empty()));
         short.push(if label.len() > 4 {
-            labeled(key, "")
+            (labeled(key, ""), click, false)
         } else {
-            labeled(key, label)
+            (labeled(key, label), click, !label.is_empty())
         });
-        keys.push(labeled(key, ""));
+        keys.push((labeled(key, ""), click, false));
     }
     let chosen = if row_width(&full) <= cols {
         full
@@ -230,20 +251,36 @@ fn paint_keys(cols: usize, theme: &Theme) -> String {
     } else {
         keys
     };
-    let mut out = String::new();
+    let mut hits = Vec::new();
     let mut used = 0usize;
-    for piece in chosen {
+    for (piece, click, _) in &chosen {
         let width = piece.chars().count();
         if used + width > cols {
             break;
         }
-        out.push_str(&paint_button(&piece, theme));
+        hits.push(Hit {
+            x0: used,
+            x1: used + width,
+            click: *click,
+        });
+        used += width;
+    }
+    let hovered = hover.and_then(|column| hit_at(&hits, column));
+    let mut out = String::new();
+    used = 0;
+    for (piece, click, labeled) in chosen {
+        let width = piece.chars().count();
+        if used + width > cols {
+            break;
+        }
+        let hot = hovered == Some(click);
+        out.push_str(&paint_button(&piece, theme, hot, labeled));
         used += width;
     }
     if used < cols {
         out.push_str(&paint_text(&" ".repeat(cols - used), &theme.bar));
     }
-    out
+    (out, hits)
 }
 
 fn labeled(key: &str, label: &str) -> String {
@@ -254,21 +291,37 @@ fn labeled(key: &str, label: &str) -> String {
     }
 }
 
-fn row_width(pieces: &[String]) -> usize {
-    pieces.iter().map(|piece| piece.chars().count()).sum()
+fn row_width(pieces: &[(String, Click, bool)]) -> usize {
+    pieces
+        .iter()
+        .map(|(piece, _, _)| piece.chars().count())
+        .sum()
 }
 
-fn paint_button(piece: &str, theme: &Theme) -> String {
+fn hit_at(hits: &[Hit], column: usize) -> Option<Click> {
+    hits.iter()
+        .find(|hit| column >= hit.x0 && column < hit.x1)
+        .map(|hit| hit.click)
+}
+
+/// Idle labeled buttons reverse only the key. Pads and the label stay on the
+/// bar fill. Hover reverses the whole labeled button. A key with no label
+/// inverts onto the bar so the pointer still shows which shortcut it is on.
+fn paint_button(piece: &str, theme: &Theme, hot: bool, labeled: bool) -> String {
+    if hot && labeled {
+        return paint_text(piece, &theme.key);
+    }
     let mut chars = piece.chars();
     let lead = chars.next().unwrap_or(' ');
     let rest: String = chars.collect();
     let key_len = rest.find(' ').unwrap_or(rest.len());
     let key: String = rest.chars().take(key_len).collect();
     let tail: String = rest.chars().skip(key_len).collect();
+    let key_ink = if hot { &theme.bar } else { &theme.key };
     format!(
         "{}{}{}",
         paint_text(&lead.to_string(), &theme.bar),
-        paint_text(&key, &theme.key),
+        paint_text(&key, key_ink),
         paint_text(&tail, &theme.bar)
     )
 }
@@ -289,8 +342,8 @@ mod tests {
             good: "38;5;2".to_owned(),
             ready: "38;5;3".to_owned(),
             bad: "38;5;1".to_owned(),
-            bar: ink("38;5;0", "48;5;7"),
-            key: ink("38;5;0", "48;5;7"),
+            bar: ink("38;5;245", "48;5;16"),
+            key: ink("38;5;16", "48;5;245"),
         }
     }
 
@@ -317,6 +370,7 @@ mod tests {
                 notice: None,
                 message: None,
                 theme: &theme,
+                hover: None,
             },
             6,
             72,
@@ -346,6 +400,7 @@ mod tests {
                 notice: None,
                 message: None,
                 theme: &theme,
+                hover: None,
             },
             5,
             72,
@@ -369,6 +424,7 @@ mod tests {
                 notice: None,
                 message: None,
                 theme: &theme,
+                hover: None,
             },
             5,
             72,
@@ -389,6 +445,7 @@ mod tests {
                 notice: None,
                 message: Some("Waiting for Run commands and Make web requests."),
                 theme: &theme,
+                hover: None,
             },
             4,
             60,
@@ -413,6 +470,7 @@ mod tests {
                 notice: None,
                 message: None,
                 theme: &theme,
+                hover: None,
             },
             3,
             64,
@@ -421,5 +479,76 @@ mod tests {
         assert!(!visible.contains("first"));
         assert!(visible.contains("[ ] second"));
         assert_eq!(painted.scroll, 1);
+    }
+
+    #[test]
+    fn idle_labeled_buttons_reverse_only_the_key() {
+        let theme = theme();
+        let painted = paint(
+            &Scene {
+                rows: &[],
+                scroll: 0,
+                selected: 0,
+                notice: None,
+                message: Some("Waiting for Run commands and Make web requests."),
+                theme: &theme,
+                hover: None,
+            },
+            4,
+            72,
+        );
+        let bar = painted.lines.last().unwrap();
+        assert!(bar.contains("\u{1b}[38;5;16;48;5;245mSPACE"));
+        assert!(bar.contains("\u{1b}[38;5;245;48;5;16m Select "));
+        assert!(bar.contains("\u{1b}[38;5;16;48;5;245mA"));
+        assert!(bar.contains("\u{1b}[38;5;245;48;5;16m All "));
+        assert!(!bar.contains("\u{1b}[38;5;16;48;5;245m Select "));
+        let select = painted
+            .hits
+            .iter()
+            .find(|hit| hit.click == Click::Select)
+            .unwrap();
+        assert_eq!(select.x0, 0);
+        assert!(select.x1 > select.x0);
+    }
+
+    #[test]
+    fn hover_reverses_the_whole_labeled_button() {
+        let theme = theme();
+        let idle = paint(
+            &Scene {
+                rows: &[],
+                scroll: 0,
+                selected: 0,
+                notice: None,
+                message: Some("Waiting for Run commands and Make web requests."),
+                theme: &theme,
+                hover: None,
+            },
+            4,
+            72,
+        );
+        let select = idle
+            .hits
+            .iter()
+            .find(|hit| hit.click == Click::Select)
+            .unwrap();
+        let hot = paint(
+            &Scene {
+                rows: &[],
+                scroll: 0,
+                selected: 0,
+                notice: None,
+                message: Some("Waiting for Run commands and Make web requests."),
+                theme: &theme,
+                hover: Some(select.x0 + 1),
+            },
+            4,
+            72,
+        );
+        let bar = hot.lines.last().unwrap();
+        assert!(bar.contains("\u{1b}[38;5;16;48;5;245m SPACE Select "));
+        assert!(bar.contains("\u{1b}[38;5;245;48;5;16m All "));
+        assert!(!bar.contains("\u{1b}[38;5;245;48;5;16m Select "));
     }
 }
